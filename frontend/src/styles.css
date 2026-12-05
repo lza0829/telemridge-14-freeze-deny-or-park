@@ -221,6 +221,69 @@ th {
   color: var(--ok);
 }
 
+.tag.park {
+  background: #e4def5;
+  color: #5b3a96;
+}
+
+.stance {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.9rem 1.4rem;
+  align-items: center;
+  font-size: 0.9rem;
+  color: var(--mute);
+}
+
+.stance-dest {
+  color: #5b3a96;
+  font-weight: 700;
+}
+
+.stat b.text {
+  font-size: 1.02rem;
+  line-height: 1.25;
+  color: var(--lime);
+}
+
+.stat b.freeze-on {
+  color: #ff9d8a;
+}
+
+.stat b.freeze-off {
+  color: var(--lime);
+}
+
+.park-head h2 {
+  font-size: 1.02rem;
+  margin: 0 0 0.5rem;
+  color: #5b3a96;
+}
+
+.trace-cell {
+  font-size: 0.78rem;
+  color: #4a3a75;
+  max-width: 26rem;
+}
+
+.park-trace {
+  margin: 0.4rem 0 0;
+  padding: 0.5rem 0.65rem;
+  border-radius: 8px;
+  background: #efeaf9;
+  border: 1px dashed #b9a7e3;
+  color: #4a3a75;
+  font-size: 0.82rem;
+  user-select: all;
+}
+
+.result-reason {
+  font-size: 0.88rem;
+  color: var(--ink);
+  flex: 1;
+  min-width: 16rem;
+}
+
 .mono {
   font-variant-numeric: tabular-nums;
   word-break: break-all;

@@ -21,6 +21,13 @@ class PolicyIn(BaseModel):
     downsample_n: int | None = None
     replay_window_sec: int | None = None
     frozen: str | None = None
+    # 冻结去向听法：冻结为是时，新写入在「一律拒收」与「旁路停放」之间二选一。
+    freeze_dest: str | None = None
+    # 兼容可能的别名键
+    freeze_mode: str | None = None
+    frozen_dest: str | None = None
+    freeze_route: str | None = None
+    freeze_destination: str | None = None
 
 
 class DeviceIn(BaseModel):
@@ -127,6 +134,25 @@ def get_policy():
 def set_policy(body: PolicyIn):
     with db() as conn:
         pol = telem.get_policy(conn)
+        old_frozen = telem.normalize_frozen(pol["frozen"])
+        current_dest = telem.policy_freeze_dest(pol)
+
+        raw_dest = (
+            body.freeze_dest
+            or body.freeze_mode
+            or body.frozen_dest
+            or body.freeze_route
+            or body.freeze_destination
+        )
+        if raw_dest is None:
+            new_dest = current_dest
+        else:
+            try:
+                new_dest = telem.parse_freeze_dest(raw_dest)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+
+        new_frozen = telem.normalize_frozen(body.frozen, default=old_frozen)
         fields = {
             "buffer_cap": body.buffer_cap if body.buffer_cap is not None else pol["buffer_cap"],
             "soft_water": body.soft_water if body.soft_water is not None else pol["soft_water"],
@@ -136,14 +162,15 @@ def set_policy(body: PolicyIn):
             "replay_window_sec": body.replay_window_sec
             if body.replay_window_sec is not None
             else pol["replay_window_sec"],
-            "frozen": body.frozen or pol["frozen"],
+            "frozen": new_frozen,
+            "freeze_dest": new_dest,
         }
         if fields["backpressure"] not in ("丢弃", "拒收", "降采样"):
             raise HTTPException(400, "背压模式无效")
         conn.execute(
             """
             UPDATE policy SET buffer_cap=?, soft_water=?, hard_water=?, backpressure=?,
-              downsample_n=?, replay_window_sec=?, frozen=? WHERE id=1
+              downsample_n=?, replay_window_sec=?, frozen=?, freeze_dest=? WHERE id=1
             """,
             (
                 fields["buffer_cap"],
@@ -153,11 +180,25 @@ def set_policy(body: PolicyIn):
                 fields["downsample_n"],
                 fields["replay_window_sec"],
                 fields["frozen"],
+                fields["freeze_dest"],
             ),
         )
-        telem.add_event(conn, None, "改策略", str(fields))
+        # 解冻这一拍：旁路停放笔统一转入普通在缓，留下逐笔“停放→在缓”第二道变化。
+        transferred = []
+        if new_frozen == "否":
+            transferred = telem.transfer_parked_on_unfreeze(conn)
+        telem.add_event(
+            conn,
+            None,
+            "改策略",
+            f"frozen={new_frozen}|freeze_dest={new_dest}|转入停放={len(transferred)}",
+        )
         telem.refresh_verify(conn)
-        return fields
+        return {
+            **fields,
+            "transferred_parked": len(transferred),
+            "transferred_seqs": [r["seq"] for r in transferred],
+        }
 
 
 @router.get("/水位读")
@@ -165,11 +206,15 @@ def watermark():
     with db() as conn:
         pol = telem.get_policy(conn)
         depth = telem.active_depth(conn)
+        parked = telem.parked_count(conn)
         return {
             "depth": depth,
+            "parked": parked,
             "buffer_cap": pol["buffer_cap"],
             "soft_water": pol["soft_water"],
             "hard_water": pol["hard_water"],
+            "frozen": telem.normalize_frozen(pol["frozen"]),
+            "freeze_dest": telem.policy_freeze_dest(pol),
             "over_soft": depth >= int(pol["soft_water"]),
             "over_hard": depth >= int(pol["hard_water"]),
         }
@@ -247,11 +292,24 @@ def list_acks():
 def post_ack(body: AckIn):
     with db() as conn:
         row = conn.execute(
-            "SELECT id FROM buffer_rows WHERE device_id=? AND seq=?",
+            "SELECT id, status, payload FROM buffer_rows WHERE device_id=? AND seq=?",
             (body.device_id, body.seq),
         ).fetchone()
         if not row:
             raise HTTPException(404, "无此缓冲序")
+        # 旁路停放笔在解冻转入在缓之前，回执核一律不得点名消化。
+        if row["status"] == "停放":
+            telem.add_event(
+                conn,
+                body.device_id,
+                "回执拦截",
+                f"seq={body.seq}|载荷={row['payload']}|停放中不可消化",
+            )
+            telem.refresh_verify(conn)
+            raise HTTPException(
+                400,
+                f"序 {body.seq} 处于冻结旁路停放态，解冻转入在缓前不可回执消化",
+            )
         conn.execute(
             "UPDATE buffer_rows SET status='已发' WHERE device_id=? AND seq=?",
             (body.device_id, body.seq),
@@ -333,6 +391,7 @@ def verify():
         ).fetchone()
         water = {
             "depth": telem.active_depth(conn),
+            "parked": telem.parked_count(conn),
             **row_dict(telem.get_policy(conn)),
         }
         return {"projection": row_dict(row), "watermark": water}

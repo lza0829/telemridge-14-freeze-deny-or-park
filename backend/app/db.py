@@ -24,6 +24,11 @@ def db():
         conn.close()
 
 
+def _column_exists(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    return any(r["name"] == column for r in rows)
+
+
 def init_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(
         """
@@ -41,7 +46,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
           backpressure TEXT NOT NULL,
           downsample_n INTEGER NOT NULL,
           replay_window_sec INTEGER NOT NULL,
-          frozen TEXT NOT NULL DEFAULT '否'
+          frozen TEXT NOT NULL DEFAULT '否',
+          freeze_dest TEXT NOT NULL DEFAULT '一律拒收'
         );
         CREATE TABLE IF NOT EXISTS buffer_rows(
           id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -86,3 +92,9 @@ def init_schema(conn: sqlite3.Connection) -> None:
         );
         """
     )
+    # 旧库补列：冻结去向两档（一律拒收 / 旁路停放），默认沿用旧的硬拒绝行为。
+    if not _column_exists(conn, "policy", "freeze_dest"):
+        conn.execute(
+            "ALTER TABLE policy ADD COLUMN freeze_dest TEXT NOT NULL DEFAULT '一律拒收'"
+        )
+    conn.commit()

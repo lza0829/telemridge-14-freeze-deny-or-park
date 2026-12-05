@@ -5,7 +5,15 @@ async function req(path, opts = {}) {
   });
   if (!res.ok) {
     const t = await res.text();
-    throw new Error(t || res.statusText);
+    let detail = t;
+    try {
+      const data = JSON.parse(t);
+      if (data && typeof data.detail === "string") detail = data.detail;
+      else if (data && data.detail) detail = JSON.stringify(data.detail);
+    } catch {
+      /* 非 JSON 错误体，沿用原文 */
+    }
+    throw new Error(detail || res.statusText);
   }
   return res.json();
 }
